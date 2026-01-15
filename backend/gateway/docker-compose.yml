@@ -1,0 +1,40 @@
+# version: '3.8'
+
+services:
+  gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: news_portal_gateway
+    ports:
+      - "8080:80"
+    depends_on:
+      - auth-service
+      - content-service
+    networks:
+      - news_portal_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Reference to external services (they run in their own compose files)
+  auth-service:
+    image: news-portal-auth-service-auth-service:latest
+    external_links:
+      - news_portal_auth_service
+    networks:
+      - news_portal_network
+
+  content-service:
+    image: news-portal-content-service-content-service:latest
+    external_links:
+      - news_portal_content_service
+    networks:
+      - news_portal_network
+
+networks:
+  news_portal_network:
+    external: true

@@ -1,0 +1,60 @@
+
+# seed_database 
+docker compose exec auth-service python ./scripts/seed_database.py
+
+
+Instead of letting FastAPI create tables automatically:
+
+Always use Alembic for schema changes:
+docker compose exec auth-service alembic revision --autogenerate -m "description"
+docker compose exec auth-service alembic upgrade head
+
+
+Docker Compose Cleanup Commands:
+Use these commands to manage persistence:
+# Check volume status
+docker volume ls
+docker volume inspect cms_auth_postgres_data
+
+# Backup volume data
+docker run --rm -v cms_auth_postgres_data:/source -v $(pwd):/backup alpine tar czf /backup/postgres_backup.tar.gz -C /source .
+
+# Restore volume data
+docker run --rm -v cms_auth_postgres_data:/target -v $(pwd):/backup alpine sh -c "rm -rf /target/* && tar xzf /backup/postgres_backup.tar.gz -C /target"
+
+# Full cleanup (preserving volumes)
+docker compose down  # Keeps volumes
+docker compose down -v  # Removes volumes (data loss!)
+
+# Force recreate containers (keeps volumes)
+docker compose up -d --force-recreate
+
+
+
+Verify and Test Persistence
+Follow these steps to verify persistence:
+# 1. Stop all containers and remove volumes (careful!)
+docker compose down -v
+
+# 2. Create fresh setup with persistence
+docker volume create cms_auth_postgres_data
+docker volume create cms_redis_data
+
+# 3. Start services
+docker compose up -d
+
+# 4. Check if tables are created (should be empty initially)
+docker compose exec cms-auth-postgres psql -U admin -d rbac_auth -c "\dt"
+
+# 5. Run migrations to create tables
+docker compose exec auth-service alembic upgrade head
+
+# 6. Create some test data
+docker compose exec auth-service python scripts/create_superuser.py
+
+# 7. Stop and restart
+docker compose down
+docker compose up -d
+
+# 8. Verify data still exists
+docker compose exec cms-auth-postgres psql -U admin -d rbac_auth -c "SELECT email, username FROM \"user\";"

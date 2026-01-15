@@ -1,0 +1,172 @@
+# version: '3.8'
+
+# =============================================================================
+# NEWS PORTAL - COMPLETE MICROSERVICES STACK
+# =============================================================================
+# Usage: docker compose -f docker-compose.master.yml up -d
+# =============================================================================
+
+services:
+  # ===========================================================================
+  # DATABASES (Database-per-service pattern)
+  # ===========================================================================
+  
+  auth-postgres:
+    image: postgres:16-alpine
+    container_name: news_portal_auth_postgres
+    environment:
+      POSTGRES_USER: auth_user
+      POSTGRES_PASSWORD: auth_pass
+      POSTGRES_DB: auth_db
+    volumes:
+      - auth_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U auth_user -d auth_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - news_portal_network
+
+  content-postgres:
+    image: postgres:16-alpine
+    container_name: news_portal_content_postgres
+    environment:
+      POSTGRES_USER: content_user
+      POSTGRES_PASSWORD: content_pass
+      POSTGRES_DB: content_db
+    volumes:
+      - content_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U content_user -d content_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - news_portal_network
+
+  # ===========================================================================
+  # REDIS (Shared cache layer)
+  # ===========================================================================
+  
+  redis:
+    image: redis:7-alpine
+    container_name: news_portal_redis
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - news_portal_network
+
+  # ===========================================================================
+  # MICROSERVICES
+  # ===========================================================================
+  
+  auth-service:
+    build:
+      context: ./auth-service
+      dockerfile: Dockerfile
+    container_name: news_portal_auth_service
+    environment:
+      - APP_NAME=News Portal Auth Service
+      - DEBUG=True
+      - ENVIRONMENT=development
+      - SECRET_KEY=dev-secret-key-change-in-production
+      - DATABASE_URL=postgresql+asyncpg://auth_user:auth_pass@auth-postgres:5432/auth_db
+      - REDIS_URL=redis://redis:6379/0
+      - BACKEND_CORS_ORIGINS=["http://localhost:8080","http://localhost:3000"]
+      - COOKIE_SECURE=False
+      - COOKIE_SAMESITE=lax
+    depends_on:
+      auth-postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - news_portal_network
+    restart: unless-stopped
+
+  content-service:
+    build:
+      context: ./content-service
+      dockerfile: Dockerfile
+    container_name: news_portal_content_service
+    environment:
+      - APP_NAME=News Portal Content Service
+      - DEBUG=True
+      - ENVIRONMENT=development
+      - SECRET_KEY=dev-secret-key-change-in-production
+      - DATABASE_URL=postgresql+asyncpg://content_user:content_pass@content-postgres:5432/content_db
+      - REDIS_URL=redis://redis:6379/1
+      - AUTH_SERVICE_URL=http://auth-service:8001
+      - BACKEND_CORS_ORIGINS=["http://localhost:8080","http://localhost:3000"]
+    depends_on:
+      content-postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      auth-service:
+        condition: service_started
+    networks:
+      - news_portal_network
+    restart: unless-stopped
+  
+  # # ===========================================================================
+  # # ADMIN PANEL (NextJS)
+  # # ===========================================================================
+  
+  # admin-panel:
+  #   build:
+  #     context: ./admin-panel
+  #     dockerfile: Dockerfile
+  #   container_name: news_portal_admin
+  #   environment:
+  #     # - NEXT_PUBLIC_API_URL=http://localhost:8080
+  #     # - API_GATEWAY_URL=http://gateway:80
+  #     - AUTH_SERVICE_URL=http://auth-service:8001
+  #     - CONTENT_SERVICE_URL=http://content-service:8002
+  #   ports:
+  #     - "3000:3000"
+  #   depends_on:
+  #     - gateway
+  #   networks:
+  #     - news_portal_network
+  #   restart: unless-stopped
+
+  # ===========================================================================
+  # API GATEWAY
+  # ===========================================================================
+  
+  gateway:
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+    container_name: news_portal_gateway
+    ports:
+      - "8080:80"
+    depends_on:
+      - auth-service
+      - content-service
+    networks:
+      - news_portal_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+volumes:
+  auth_postgres_data:
+  content_postgres_data:
+  redis_data:
+
+networks:
+  news_portal_network:
+    name: news_portal_network
+    driver: bridge

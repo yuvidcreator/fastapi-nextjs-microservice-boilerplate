@@ -1,0 +1,342 @@
+# =============================================================================
+# Docker Compose Configuration
+# =============================================================================
+#
+# Docker Compose orchestrates multiple containers as one application.
+# Think of it as a conductor managing an orchestra - each container is
+# an instrument, and docker-compose ensures they play together harmoniously.
+#
+# Our application consists of three services:
+# 1. PostgreSQL - Database for persistent data
+# 2. Redis - Cache and session storage
+# 3. Backend - Our FastAPI application
+#
+# Why Docker Compose?
+# - Single command to start entire stack: docker-compose up
+# - Automatic networking: Services can talk to each other by name
+# - Environment management: Different configs for dev/prod
+# - Persistent data: Volumes survive container restarts
+# - Easy scaling: docker-compose up --scale backend=3
+#
+# =============================================================================
+
+# version: '3.8'
+
+# =============================================================================
+# Services (Containers)
+# =============================================================================
+
+services:
+  # ===========================================================================
+  # PostgreSQL Database
+  # ===========================================================================
+  # PostgreSQL stores all our application data: users, roles, permissions, etc.
+  # It's a relational database, which means data is organized in tables with
+  # relationships between them (like User → UserRole → Role).
+  
+  cms-auth-postgres:
+    # Use official PostgreSQL 16 image (Alpine variant is smaller)
+    image: postgres:16-alpine
+    
+    # Container name (easier to reference than auto-generated names)
+    container_name: cms_auth_postgres
+    
+    # Environment variables for PostgreSQL configuration
+    # These are read by the PostgreSQL container on startup
+    environment:
+      # Database superuser credentials
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin123
+      POSTGRES_DB: rbac_auth
+      
+      # PostgreSQL configuration
+      # Increase max connections for high-traffic applications
+      POSTGRES_MAX_CONNECTIONS: 200
+      
+      # Shared buffers (memory for caching)
+      # Rule of thumb: 25% of RAM, but start with 128MB for development
+      POSTGRES_SHARED_BUFFERS: 128MB
+
+      AUTO_CREATE_TABLES: "false"
+    
+    # Volumes for persistent data
+    # Without volumes, all data is lost when container stops!
+    volumes:
+      # Named volume for PostgreSQL data
+      # This persists even when container is removed
+      - cms_auth_postgres_data:/var/lib/postgresql/data
+      
+      # Optional: Mount initialization scripts
+      # Any .sql or .sh files here run on first startup
+      # - ./init-scripts:/docker-entrypoint-initdb.d
+      # Optional: Add initialization script for default data
+      # - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+      
+      # Optional: Add backup volume
+      - ./postgres_backups:/backups
+    
+    # Port mapping: host:container
+    # This exposes PostgreSQL to your host machine
+    # You can connect with: psql -h localhost -U admin -d rbac_auth
+    ports:
+      - "5432:5432"
+    
+    # Health check to ensure PostgreSQL is ready
+    # Other services can wait for this to be healthy
+    healthcheck:
+      # pg_isready checks if PostgreSQL accepts connections
+      test: ["CMD-SHELL", "pg_isready -U admin -d rbac_auth"]
+      interval: 10s       # Check every 10 seconds
+      timeout: 5s         # Fail if command takes > 5 seconds
+      retries: 5          # Try 5 times before marking unhealthy
+      start_period: 10s   # Don't check for first 10 seconds (startup time)
+    
+    # Restart policy: always restart unless manually stopped
+    # Useful for handling crashes or system reboots
+    restart: unless-stopped
+    
+    # Network: All services on same network can communicate
+    networks:
+      - cms_app_network
+    
+    # these to ensure proper shutdown and data persistence
+    tmpfs:
+      - /tmp
+      - /var/run/postgresql
+    
+    # PostgreSQL configuration for better durability
+    command: >
+      postgres
+      -c max_connections=200
+      -c shared_buffers=128MB
+      -c fsync=on
+      -c full_page_writes=on
+      -c wal_level=replica
+      -c checkpoint_timeout=10min
+      -c max_wal_size=1GB
+  
+  # ===========================================================================
+  # Redis Cache
+  # ===========================================================================
+  # Redis is an in-memory data store used for:
+  # - Session management (store logged-in users)
+  # - Caching (reduce database load)
+  # - Rate limiting (track request counts)
+  # - Task queues (Celery broker)
+  
+  cms-redis:
+    # Use official Redis 7 image (Alpine variant)
+    image: redis:7-alpine
+    
+    container_name: cms_redis
+    
+    # Redis command with persistence enabled
+    # --appendonly yes: Enable AOF (Append Only File) for durability
+    # This logs every write operation, allowing data recovery after restart
+    command: redis-server --appendonly yes --requirepass redis123
+    
+    # Persistent storage for Redis data
+    volumes:
+      - cms_redis_data:/data
+    
+    # Expose Redis to host machine
+    # Connect with: redis-cli -h localhost -p 6379 -a redis123
+    ports:
+      - "6379:6379"
+    
+    # Health check: ping Redis
+    healthcheck:
+      test: ["CMD", "redis-cli", "--raw", "incr", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    
+    restart: unless-stopped
+    
+    networks:
+      - cms_app_network
+  
+  # ===========================================================================
+  # FastAPI Auth Service Backend
+  # ===========================================================================
+  # Our Auth application server
+  
+  auth-service:
+    # Build from local Dockerfile
+    build:
+      context: ./auth-service
+      dockerfile: Dockerfile
+    
+    container_name: cms_auth_service
+    
+    # Environment variables for the application
+    # These override values in .env file
+    environment:
+      # Application settings
+      ENVIRONMENT: development
+      DEBUG: "True"
+      
+      # Database connection
+      # Notice we use service names (postgres, redis) as hostnames
+      # Docker Compose's internal DNS resolves these to container IPs
+      DATABASE_URL: postgresql+asyncpg://admin:admin123@postgres:5432/rbac_auth
+      
+      # Redis connection
+      REDIS_URL: cms-redis://:redis123@cms-redis:6379/0
+      
+      # Security (change in production!)
+      SECRET_KEY: your-super-secret-key-change-in-production
+      
+      # CORS origins
+      BACKEND_CORS_ORIGINS: '["http://localhost:3000","http://localhost:8001", "http://localhost:8080"]'
+
+      # For proxy setup
+      ROOT_PATH: /auth-service
+
+      # Port configuration
+      AUTH_PROXY_PORT: 8080
+    
+    # Mount code as volume for development
+    # This enables hot-reload: code changes reflect immediately
+    volumes:
+      - ./auth-service/app:/app/app:rw
+      # - ./auth-service/alembic:/app/alembic
+      - ./auth-service/alembic.ini:/app/alembic.ini:rw
+      - ./auth-service/alembic/versions:/app/alembic/versions:rw
+    
+    # Port mapping
+    # Access API at: http://localhost:8000
+    # API docs at: http://localhost:8000/docs
+    # ports:
+    #   - "8000:8000"
+    expose:
+      - 8001
+    
+    # Wait for dependencies to be healthy before starting
+    # This prevents connection errors during startup
+    depends_on:
+      cms-auth-postgres:
+        condition: service_healthy
+      cms-redis:
+        condition: service_healthy
+    
+    # Override default command for development
+    # --reload: Auto-reload on code changes
+    # --workers 1: Single worker (easier debugging)
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8001 --reload --log-level debug
+    
+    restart: unless-stopped
+    
+    networks:
+      - cms_app_network
+
+  # ===========================================================================
+  # API GATEWAY
+  # ===========================================================================
+  
+  cms-gateway:
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+    container_name: cms_app_gateway
+    ports:
+      - "8080:80"
+    depends_on:
+      - auth-service
+      # - content-service
+    networks:
+      - cms_app_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+
+# =============================================================================
+# Volumes (Persistent Storage)
+# =============================================================================
+# Named volumes persist data even when containers are removed.
+# They're managed by Docker and stored in Docker's data directory.
+#
+# Why use named volumes instead of bind mounts?
+# - Automatic management: Docker handles permissions, location
+# - Performance: Better performance on Mac/Windows
+# - Portability: Work the same on all platforms
+# - Easy backup: docker run --volumes-from
+#
+# View volumes: docker volume ls
+# Inspect volume: docker volume inspect rbac_postgres_data
+# Backup volume: docker run --rm -v rbac_postgres_data:/data -v $(pwd):/backup alpine tar czf /backup/postgres_backup.tar.gz /data
+
+volumes:
+  # PostgreSQL data
+  # Contains all database tables, indexes, and data
+  cms_auth_postgres_data:
+    driver: local
+    # Optional: Add labels for easier management
+    labels:
+      app: "cms-auth"
+      service: "postgres"
+  
+  # Redis data  
+  # Contains cached data and session information
+  cms_redis_data:
+    driver: local
+
+
+# =============================================================================
+# Networks
+# =============================================================================
+# Networks allow containers to communicate with each other.
+# All services on the same network can reach each other by service name.
+#
+# For example, the backend can connect to PostgreSQL using:
+# postgresql://postgres:5432
+# (no IP address needed, just the service name!)
+
+networks:
+  cms_app_network:
+    driver: bridge
+    # Optional: Assign specific subnet
+    # ipam:
+    #   config:
+    #     - subnet: 172.28.0.0/16
+
+
+# =============================================================================
+# Usage Commands
+# =============================================================================
+#
+# Start all services:
+#   docker compose up
+#
+# Start in background (detached):
+#   docker compose up -d
+#
+# View logs:
+#   docker compose logs -f
+#   docker compose logs -f backend
+#
+# Stop all services:
+#   docker compose down
+#
+# Stop and remove volumes (delete all data!):
+#   docker compose down -v
+#
+# Rebuild containers:
+#   docker compose up --build
+#
+# Run command in container:
+#   docker compose exec backend bash
+#   docker compose exec postgres psql -U admin -d rbac_auth
+#
+# Run database migrations:
+#   docker compose exec backend alembic upgrade head
+#
+# Scale service:
+#   docker compose up --scale backend=3
+#
+# =============================================================================

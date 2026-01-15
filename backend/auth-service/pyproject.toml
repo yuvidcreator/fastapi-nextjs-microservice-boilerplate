@@ -1,0 +1,71 @@
+[project]
+name = "fastapi-auth-service-backend"
+version = "0.1.0"
+description = "Enterprise RBAC Authentication System -- FastAPI Backend"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "aiosqlite>=0.22.0",
+    "alembic>=1.17.2",
+    "asyncpg>=0.31.0",
+    "authlib>=1.6.6",
+    "email-validator>=2.3.0",
+    "fastapi>=0.125.0",
+    "httpx>=0.28.1",
+    "passlib[bcrypt]>=1.7.4",
+    "phonenumbers>=9.0.21",
+    "psycopg2-binary>=2.9.11",
+    "pydantic>=2.12.5",
+    "pydantic-extra-types>=2.10.6",
+    "pydantic-settings>=2.12.0",
+    "python-dotenv>=1.2.1",
+    "python-jose[cryptography]>=3.5.0",
+    "redis>=7.1.0",
+    "sqlalchemy>=2.0.45",
+    "starlette>=0.50.0",
+    "uvicorn[standard]>=0.38.0",
+]
+
+# =============================================================================
+# TOOL CONFIGURATIONS
+# =============================================================================
+
+# Black (Code Formatter)
+[tool.black]
+line-length = 100
+target-version = ['py312']
+include = '\.pyi?$'
+
+# Ruff (Linter)
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+select = ["E", "F", "I", "N"]
+ignore = ["E501", "N805"]
+exclude = [".git", "__pycache__", "alembic/versions"]
+
+# MyPy (Type Checker)
+[tool.mypy]
+python_version = ">=3.12"
+warn_return_any = true
+warn_unused_configs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = ["jose.*", "passlib.*", "authlib.*"]
+ignore_missing_imports = true
+
+# Pytest (Testing)
+[tool.pytest.ini_options]
+minversion = "7.0"
+testpaths = ["tests"]
+asyncio_mode = "auto"
+
+# Coverage
+[tool.coverage.run]
+source = ["app"]
+omit = ["*/tests/*", "*/migrations/*", "*/__init__.py"]
+
+[tool.coverage.report]
+fail_under = 80

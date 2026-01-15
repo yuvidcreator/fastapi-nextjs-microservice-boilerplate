@@ -1,0 +1,158 @@
+# =============================================================================
+# Multi-Stage Dockerfile for FastAPI Backend
+# =============================================================================
+#
+# Why multi-stage builds?
+# 1. Smaller final image (no build tools in production image)
+# 2. Faster builds (layers are cached)
+# 3. More secure (fewer attack surfaces in production image)
+# 4. Separate development and production configurations
+#
+# Build process:
+# Stage 1 (builder) → Install dependencies, compile code
+# Stage 2 (production) → Copy only what's needed to run the app
+#
+# =============================================================================
+
+# =============================================================================
+# Stage 1: Builder
+# =============================================================================
+# This stage installs all dependencies and prepares the application
+
+FROM python:3.12-slim-bookworm AS builder
+
+# Set working directory
+WORKDIR /app
+
+# Install system dependencies needed for building Python packages
+# - gcc: Compiles C extensions (like bcrypt, psycopg2)
+# - postgresql-dev: Headers for PostgreSQL client library
+# - musl-dev: Standard C library for Alpine (if using Alpine)
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        gcc \
+        postgresql-client \
+        libpq-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Python package manager (uv is faster than pip)
+# uv is a Rust-based Python package installer, 10-100x faster than pip
+RUN pip install --no-cache-dir uv
+
+# Copy dependency files
+# We copy these first because Docker caches layers
+# If dependencies don't change, Docker reuses this cached layer
+COPY pyproject.toml ./
+
+# RUN uv venv
+
+# Install Python dependencies
+# --system: Install to system Python (no virtual environment needed in container)
+# --no-cache: Don't cache packages (saves space)
+RUN uv pip install --system --no-cache -r pyproject.toml
+
+# =============================================================================
+# Stage 2: Production
+# =============================================================================
+# This stage creates the final, lightweight image
+
+FROM python:3.12-slim
+
+# Set environment variables
+# PYTHONUNBUFFERED=1: Python output goes straight to terminal (no buffering)
+# PYTHONDONTWRITEBYTECODE=1: Don't create .pyc files (not needed in container)
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+# Set working directory
+WORKDIR /app
+
+# Install only runtime dependencies (no build tools)
+# This keeps the image small and secure
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+    postgresql-client && \
+    rm -rf /var/lib/apt/lists/*
+
+# Copy Python packages from builder stage
+# This copies all installed packages without reinstalling them
+COPY --from=builder /usr/local/lib/python3.11/site-packages /usr/local/lib/python3.11/site-packages
+COPY --from=builder /usr/local/bin /usr/local/bin
+
+# Copy application code
+# We copy the whole app directory
+COPY app ./app && alembic ./alembic && alembic.ini ./
+
+# Create non-root user for security
+# Running as root in containers is a security risk
+# If the container is compromised, attacker has root access
+RUN useradd -m -u 1000 appuser && \
+    chown -R appuser:appuser /app
+
+# Switch to non-root user
+USER appuser
+
+RUN uv sync
+
+# Expose port
+# This doesn't actually publish the port, it's documentation
+# The actual port mapping happens in docker-compose.yml
+EXPOSE 8000
+
+# Health check
+# Docker will periodically run this command to check if container is healthy
+# If it fails multiple times, Docker can restart the container
+HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
+    CMD python -c "import requests; requests.get('http://localhost:8000/api/v1/health')"
+
+# Default command
+# This runs when the container starts
+# We use uvicorn (ASGI server) to run our FastAPI app
+#
+# --host 0.0.0.0: Listen on all network interfaces (required for Docker)
+# --port 8000: Port to listen on
+# --workers 4: Number of worker processes (CPU cores * 2 is common)
+# --loop uvloop: Use uvloop for better performance (10-20% faster)
+# --log-level info: Logging verbosity
+#
+# For development, you might want:
+# --reload: Auto-reload on code changes
+# --workers 1: Single worker (easier debugging)
+CMD ["uvicorn", "app.main:app", \
+     "--host", "0.0.0.0", \
+     "--port", "8000", \
+     "--workers", "4", \
+     "--loop", "uvloop", \
+     "--log-level", "info"]
+
+# =============================================================================
+# Alternative Development Dockerfile (Commented Out)
+# =============================================================================
+
+# For development, you might want a simpler Dockerfile:
+
+# FROM python:3.12-slim
+
+# WORKDIR /app
+
+# RUN apt-get update && \
+#     apt-get install -y gcc postgresql-client libpq-dev && \
+#     pip install --no-cache-dir uv
+
+# COPY pyproject.toml ./
+# RUN uv pip install --system --no-cache -r pyproject.toml
+
+# # Development-specific dependencies
+# RUN uv pip install --system --no-cache \
+#     watchfiles \
+#     debugpy
+
+# COPY . .
+
+# # Development server with auto-reload
+# CMD ["uvicorn", "app.main:app", \
+#      "--host", "0.0.0.0", \
+#      "--port", "8000", \
+#      "--reload"]
+
+# =============================================================================
